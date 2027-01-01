@@ -1,7 +1,7 @@
 # binarizer for style singing
 
 import random, os, json
-from copy import deepcopy
+from data_gen.dataset_split import split_item_names
 import logging
 from data_gen.tts.base_binarizer import BinarizationError
 from utils.hparams import hparams
@@ -250,10 +250,8 @@ class SingingBinarizer(BaseBinarizer):
         super().__init__()
 
     def split_train_test_set(self, item_names):
-        item_names = deepcopy(item_names)
-        test_item_names = [x for x in item_names if any([ts in x for ts in hparams['test_prefixes']])]
-        valid_item_names = [x for x in item_names if any([ts in x for ts in hparams['valid_prefixes']])]
-        train_item_names = [x for x in item_names if x not in set(test_item_names)]
+        train_item_names, test_item_names, valid_item_names = split_item_names(
+            item_names, hparams['test_prefixes'], hparams['valid_prefixes'])
         logging.info("train {}".format(len(train_item_names)))
         logging.info("valid {}".format(len(valid_item_names)))
         logging.info("test {}".format(len(test_item_names)))
