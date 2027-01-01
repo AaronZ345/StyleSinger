@@ -27,6 +27,8 @@ class StyleSingerTask(FastSpeech2Task):
     def __init__(self):
         super(StyleSingerTask, self).__init__()
         self.dataset_cls = StyleSinger_dataset
+        if not hparams['use_spk_embed'] or hparams['use_spk_id']:
+            raise ValueError('StyleSinger requires speaker embeddings.')
 
     def build_tts_model(self):
         self.model = StyleSinger(self.phone_encoder)
@@ -34,7 +36,7 @@ class StyleSingerTask(FastSpeech2Task):
     def build_model(self):
         self.build_tts_model()
         if hparams['load_ckpt'] != '':
-            self.load_ckpt(hparams['load_ckpt'], strict=False)
+            self.load_ckpt(hparams['load_ckpt'], strict=self.trainer.testing)
         utils.num_params(self.model)
         return self.model
 
@@ -91,11 +93,7 @@ class StyleSingerTask(FastSpeech2Task):
 
     def validation_step(self, sample, batch_idx):
         outputs = {}
-        outputs['losses'] = {}
-        try:
-            outputs['losses'], model_out = self.run_model(self.model, sample, return_output=True)
-        except:
-            print(sample['item_name'])
+        outputs['losses'], model_out = self.run_model(self.model, sample, return_output=True)
         outputs['total_loss'] = sum(outputs['losses'].values())
         outputs['nsamples'] = sample['nsamples']
 
@@ -301,6 +299,13 @@ class StyleSingerTask(FastSpeech2Task):
         plt.close(fig)
 
     def test_end(self, outputs):
+        self.saving_result_pool.close()
+        try:
+            for future in self.saving_results_futures:
+                future.get()
+        finally:
+            self.saving_result_pool.join()
+        os.makedirs(self.gen_dir, exist_ok=True)
         np.save(self.result_f0s_path, self.result_f0s)
 
         return {}

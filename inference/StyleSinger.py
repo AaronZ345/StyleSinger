@@ -5,6 +5,7 @@ from utils.hparams import hparams
 from modules.StyleSinger.stylesinger import  StyleSinger
 import os
 import numpy as np
+from data_gen.score_validation import align_f0, validate_score
 from tasks.tts.vocoder_infer.base_vocoder import BaseVocoder, get_vocoder_cls
 from resemblyzer import VoiceEncoder
 from modules.hifigan.hifigan_nsf import HifiGanGenerator
@@ -21,7 +22,9 @@ from utils.pitch_utils import norm_interp_f0
 class StyleSingerInfer:
     def __init__(self, hparams, device=None):
         if device is None:
-            device = 'cuda' if torch.cuda.is_available() else 'cpu'
+            device = 'cuda'
+        if not torch.cuda.is_available() or torch.device(device).type != 'cuda':
+            raise RuntimeError('StyleSinger inference requires CUDA.')
         self.hparams = hparams
         self.device = device
         self.data_dir = hparams['processed_data_dir']
@@ -35,7 +38,7 @@ class StyleSingerInfer:
         model = StyleSinger(self.ph_encoder)
         model.eval()
         from utils.commons.ckpt_utils import load_ckpt
-        load_ckpt(model, hparams['exp_name'], 'model',strict=False)
+        load_ckpt(model, hparams['exp_name'], 'model', strict=True)
         return model
 
     def forward_model(self, inp):
@@ -94,10 +97,11 @@ class StyleSingerInfer:
     def preprocess_input(self, inp):
         # processed ph
         ph_token = self.ph_encoder.encode(' '.join(inp["ph"]))
+        validate_score(ph_token, inp["note"], inp["note_dur"], inp["note_type"])
 
         # processed ref audio
         ref_audio = inp['ref_audio']
-        voice_encoder = VoiceEncoder().cuda()
+        voice_encoder = VoiceEncoder(device=self.device)
         EmotionEncoder.load_model(self.hparams['emotion_encoder_path'])
         wav, mel = self.process_audio(ref_audio)
         inp['mel']=mel
@@ -126,17 +130,12 @@ class StyleSingerInfer:
             time_step=time_step / 1000, voicing_threshold=0.6,
             pitch_floor=f0_min, pitch_ceiling=f0_max).selected_array['frequency']
         lpad = pad_size * 2
-        rpad = len(mel) - len(f0) - lpad
-        f0 = np.pad(f0, [[lpad, rpad]], mode='constant')
-        delta_l = len(mel) - len(f0)
-        assert np.abs(delta_l) <= 8
-        if delta_l > 0:
-            f0 = np.concatenate([f0, [f0[-1]] * delta_l], 0)
-        inp['f0']=f0 = f0[:len(mel)]
-        
+        inp["f0"] = align_f0(f0, len(mel), lpad)
+
         return inp
 
     def input_to_batch(self, item):
+        validate_score(item["ph_token"], item["note"], item["note_dur"], item["note_type"])
         item_names = [item['item_name']]
         ph = [item['ph']]
 
@@ -151,7 +150,7 @@ class StyleSingerInfer:
         note_type = torch.LongTensor(item['note_type'])[None, :].to(self.device)
         f0, uv = norm_interp_f0(item["f0"], hparams)
         uv = torch.FloatTensor(uv).to(self.device)
-        f0 = torch.FloatTensor(f0).to(self.device)
+        f0 = torch.FloatTensor(f0)[None, :].to(self.device)
 
         batch = {
             'item_name': item_names,

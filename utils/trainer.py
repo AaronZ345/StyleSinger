@@ -116,6 +116,8 @@ class Trainer:
         if model is not None:
             task.model = model
         checkpoint, _ = get_last_checkpoint(self.work_dir, self.resume_from_checkpoint)
+        if self.testing and checkpoint is None and not hparams.get("load_ckpt"):
+            raise FileNotFoundError("No checkpoint available for inference.")
         if checkpoint is not None:
             self.restore_weights(checkpoint)
         elif self.on_gpu:
@@ -177,10 +179,12 @@ class Trainer:
 
         outputs = []
         dataloader = task_ref.test_dataloader() if test else task_ref.val_dataloader()
+        if len(dataloader) == 0:
+            raise ValueError("Evaluation dataloader contains no batches.")
         pbar = tqdm.tqdm(dataloader, desc=tqdm_desc, total=max_batches, dynamic_ncols=True, unit='step',
                          disable=self.root_gpu > 0)
         for batch_idx, batch in enumerate(pbar):
-            if batch is None:  # pragma: no cover
+            if not batch:
                 continue
             # stop short when on fast_dev_run (sets max_batch=1)
             if max_batches is not None and batch_idx >= max_batches:
@@ -200,6 +204,8 @@ class Trainer:
             # track outputs for collation
             outputs.append(output)
         # give model a chance to do something with the outputs (and method defined)
+        if not outputs:
+            raise ValueError("Evaluation produced no batches.")
         if test:
             eval_results = task_ref.test_end(outputs)
         else:
@@ -222,6 +228,8 @@ class Trainer:
         if self.on_gpu:
             torch.cuda.empty_cache()
         dataloader = task_ref.train_dataloader()
+        if len(dataloader) == 0:
+            raise ValueError("Training dataloader contains no batches.")
         epoch = self.current_epoch
         # run all epochs
         while True:
@@ -240,6 +248,8 @@ class Trainer:
             train_pbar = tqdm.tqdm(dataloader, initial=self.global_step, total=float('inf'),
                                    dynamic_ncols=True, unit='step', disable=self.root_gpu > 0)
             for batch_idx, batch in enumerate(train_pbar):
+                if not batch:
+                    raise ValueError("Training batch is empty.")
                 pbar_metrics, tb_metrics = self.run_training_batch(batch_idx, batch)
                 train_pbar.set_postfix(**pbar_metrics)
                 should_check_val = (self.global_step % self.val_check_interval == 0

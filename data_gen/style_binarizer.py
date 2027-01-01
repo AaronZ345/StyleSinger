@@ -2,6 +2,7 @@
 
 import random, os, json
 from data_gen.dataset_split import split_item_names
+from data_gen.score_validation import align_f0, validate_score
 import logging
 from data_gen.tts.base_binarizer import BinarizationError
 from utils.hparams import hparams
@@ -262,6 +263,8 @@ class SingingBinarizer(BaseBinarizer):
         items_list = json.load(open(f"{processed_data_dir}/metadata.json"))
         for r in tqdm(items_list, desc='Loading meta data.'):
             item_name = r['item_name']
+            if item_name in self.items:
+                raise ValueError(f'Duplicate item name: {item_name}')
             self.items[item_name] = r
             self.item_names.append(item_name)
         if self.binarization_args['shuffle']:
@@ -282,6 +285,8 @@ class SingingBinarizer(BaseBinarizer):
         return self._test_item_names
 
     def process(self):
+        if not self.binarization_args["with_spk_embed"]:
+            raise ValueError("StyleSinger requires speaker embeddings.")
         self.load_meta_data()
         self.word_encoder = None
         EmotionEncoder.load_model(hparams['emotion_encoder_path'])
@@ -316,15 +321,14 @@ class SingingBinarizer(BaseBinarizer):
             voice_encoder = VoiceEncoder().cuda()
         for item_id, item in multiprocess_run_tqdm(process_item, args, desc='Processing data'):
             if item is None:
-                import sys
-                sys.exit()
-            if not self.binarization_args['with_wav'] and 'wav' in item:
-                del item['wav']
+                raise BinarizationError(f'Failed to process item: {meta_data[item_id]["item_name"]}')
             item['spk_embed'] = voice_encoder.embed_utterance(item['wav']) \
                 if self.binarization_args['with_spk_embed'] else None
             if self.binarization_args['with_emotion']:
                 processed_wav = preprocess_wav(item['wav_fn'])
                 item['emo_embed'] = Embed_utterance(processed_wav, using_partials=True)
+            if not self.binarization_args['with_wav'] and 'wav' in item:
+                del item['wav']
             builder.add_item(item)
             lengths.append(item['len'])
             total_sec += item['sec']
@@ -357,10 +361,11 @@ class StyleSingingBinarizer(SingingBinarizer):
         wav, mel = cls.process_audio(wav_fn, item, binarization_args)
         item["ph_token"] = cls.ph_encoder.encode(' '.join(item["ph"]))
         # item["spk_id"] = cls.spker_map[item["singer"]]
+        validate_score(item["ph_token"], item["ep_pitches"], item["ep_notedurs"], item["ep_types"])
 
         try:
             item["f0"] = f0 = np.load(wav_fn.replace(".wav", ".npy"))[:mel.shape[0]]
-        except:
+        except FileNotFoundError:
             # parselmouth
             time_step = hparams['hop_size'] / hparams['audio_sample_rate'] * 1000
             f0_min = 80
@@ -376,20 +381,17 @@ class StyleSingingBinarizer(SingingBinarizer):
                 time_step=time_step / 1000, voicing_threshold=0.6,
                 pitch_floor=f0_min, pitch_ceiling=f0_max).selected_array['frequency']
             lpad = pad_size * 2
-            rpad = len(mel) - len(f0) - lpad
-            f0 = np.pad(f0, [[lpad, rpad]], mode='constant')
-            delta_l = len(mel) - len(f0)
-            assert np.abs(delta_l) <= 8
-            if delta_l > 0:
-                f0 = np.concatenate([f0, [f0[-1]] * delta_l], 0)
-            f0 = f0[:len(mel)]
-            item["f0"] = f0
+            item["f0"] = align_f0(f0, len(mel), lpad)
+        if item["f0"].ndim != 1 or not np.isfinite(item["f0"]).all() or (item["f0"] < 0).any() or len(item["f0"]) != len(mel):
+            raise BinarizationError(f'Invalid pitch frames: {item_name}')
         cls.process_align(item["ph_durs"], mel, item)
 
         return item
     
     @staticmethod
     def process_align(ph_durs, mel, item, hop_size=hparams['hop_size'], audio_sample_rate=hparams['audio_sample_rate']):
+        if len(ph_durs) != len(item["ph_token"]) or not np.isfinite(ph_durs).all() or (np.asarray(ph_durs) < 0).any():
+            raise BinarizationError(f'Invalid phoneme durations: {item["item_name"]}')
         mel2ph = np.zeros([mel.shape[0]], int)
         startTime = 0
 

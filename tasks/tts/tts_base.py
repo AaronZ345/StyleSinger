@@ -130,6 +130,8 @@ class TTSBaseTask(BaseTask):
             num_replicas = dist.get_world_size()
             rank = dist.get_rank()
             batches = [x[rank::num_replicas] for x in batches if len(x) % num_replicas == 0]
+        if not batches:
+            raise ValueError("Dataloader contains no batches.")
         return torch.utils.data.DataLoader(dataset,
                                            collate_fn=dataset.collater,
                                            batch_sampler=batches,
