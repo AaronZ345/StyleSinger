@@ -1,4 +1,4 @@
-from resemblyzer import VoiceEncoder
+from modules.StyleSinger.global_style import ReferenceEncoder
 import torch
 from utils.ckpt_utils import load_ckpt
 from utils.hparams import hparams
@@ -7,11 +7,7 @@ import os
 import numpy as np
 from data_gen.score_validation import align_f0, validate_score
 from tasks.tts.vocoder_infer.base_vocoder import BaseVocoder, get_vocoder_cls
-from resemblyzer import VoiceEncoder
 from modules.hifigan.hifigan_nsf import HifiGanGenerator
-from data_gen.tts.emotion import inference as EmotionEncoder
-from data_gen.tts.emotion.inference import embed_utterance as Embed_utterance
-from data_gen.tts.emotion.inference import preprocess_wav
 import torch
 from utils.hparams import set_hparams
 from utils.text.text_encoder import build_token_encoder
@@ -27,6 +23,7 @@ class StyleSingerInfer:
             raise RuntimeError('StyleSinger inference requires CUDA.')
         self.hparams = hparams
         self.device = device
+        self.reference_encoder = ReferenceEncoder(hparams['emotion_encoder_path'], device)
         self.data_dir = hparams['processed_data_dir']
         self.ph_encoder = build_token_encoder(f'{self.data_dir}/phone_set.json')
         self.model = self.build_model()
@@ -101,13 +98,9 @@ class StyleSingerInfer:
 
         # processed ref audio
         ref_audio = inp['ref_audio']
-        voice_encoder = VoiceEncoder(device=self.device)
-        EmotionEncoder.load_model(self.hparams['emotion_encoder_path'])
         wav, mel = self.process_audio(ref_audio)
         inp['mel']=mel
-        inp['spk_embed'] = voice_encoder.embed_utterance(wav)
-        processed_wav = preprocess_wav(ref_audio)
-        inp['emo_embed'] = Embed_utterance(processed_wav, using_partials=True)
+        inp['spk_embed'], inp['emo_embed'] = self.reference_encoder(ref_audio, wav)
         
         inp.update({
             'item_name': inp['name'],

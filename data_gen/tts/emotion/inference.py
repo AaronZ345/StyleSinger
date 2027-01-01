@@ -40,7 +40,7 @@ def is_loaded():
     return _model is not None
 
 
-def embed_frames_batch(frames_batch):
+def embed_frames_batch(frames_batch, model=None):
     """
     Computes embeddings for a batch of mel spectrogram.
     
@@ -48,11 +48,13 @@ def embed_frames_batch(frames_batch):
     (batch_size, n_frames, n_channels)
     :return: the embeddings as a numpy array of float32 of shape (batch_size, model_embedding_size)
     """
-    if _model is None:
+    if model is None:
+        model = _model
+    if model is None:
         raise Exception("Model was not loaded. Call load_model() before inference.")
     
-    frames = torch.from_numpy(frames_batch).to(_device)
-    embed = _model.inference(frames).detach().cpu().numpy()
+    frames = torch.from_numpy(frames_batch).to(model.lstm.weight_ih_l0.device)
+    embed = model.inference(frames).detach().cpu().numpy()
     return embed
 
 
@@ -108,7 +110,7 @@ def compute_partial_slices(n_samples, partial_utterance_n_frames=partials_n_fram
     return wav_slices, mel_slices
 
 
-def embed_utterance(wav, using_partials=True, return_partials=False, **kwargs):
+def embed_utterance(wav, using_partials=True, return_partials=False, model=None, **kwargs):
     """
     Computes an embedding for a single utterance.
     
@@ -130,7 +132,7 @@ def embed_utterance(wav, using_partials=True, return_partials=False, **kwargs):
     # Process the entire utterance if not using partials
     if not using_partials:
         frames = audio.wav_to_mel_spectrogram(wav)
-        embed = embed_frames_batch(frames[None, ...])[0]
+        embed = embed_frames_batch(frames[None, ...], model)[0]
         if return_partials:
             return embed, None, None
         return embed
@@ -144,7 +146,7 @@ def embed_utterance(wav, using_partials=True, return_partials=False, **kwargs):
     # Split the utterance into partials
     frames = audio.wav_to_mel_spectrogram(wav)
     frames_batch = np.array([frames[s] for s in mel_slices])
-    partial_embeds = embed_frames_batch(frames_batch)
+    partial_embeds = embed_frames_batch(frames_batch, model)
     
     # Compute the utterance embedding from the partial embeddings
     raw_embed = np.mean(partial_embeds, axis=0)
