@@ -1,6 +1,7 @@
 # binarizer for style singing
 
 import random, os, json
+from tempfile import TemporaryDirectory
 from data_gen.dataset_split import split_item_names
 from data_gen.score_validation import align_f0, validate_score
 import logging
@@ -19,9 +20,7 @@ import traceback
 from functools import partial
 from resemblyzer import VoiceEncoder
 from tqdm import tqdm
-from data_gen.tts.emotion import inference as EmotionEncoder
-from data_gen.tts.emotion.inference import embed_utterance as Embed_utterance
-from data_gen.tts.emotion.inference import preprocess_wav
+from modules.StyleSinger.global_style import ReferenceEncoder
 from utils.audios import librosa_wav2spec
 from utils.audios.align import get_mel2ph
 from utils.audios.cwt import get_lf0_cwt, get_cont_lf0
@@ -289,7 +288,7 @@ class SingingBinarizer(BaseBinarizer):
             raise ValueError("StyleSinger requires speaker embeddings.")
         self.load_meta_data()
         self.word_encoder = None
-        EmotionEncoder.load_model(hparams['emotion_encoder_path'])
+        self.reference_encoder = ReferenceEncoder(hparams['emotion_encoder_path'], 'cuda')
         os.makedirs(hparams['binary_data_dir'], exist_ok=True)
         for fn in ['phone_set.json']:
             remove_file(f"{hparams['binary_data_dir']}/{fn}")
@@ -310,23 +309,24 @@ class SingingBinarizer(BaseBinarizer):
 
     def process_data(self, prefix):
         data_dir = hparams['binary_data_dir']
-        args = []
+        with TemporaryDirectory(dir=data_dir) as staging:
+            self._encode_split(prefix, staging)
+            for ext in ('.data', '.idx', '_lengths.npy'):
+                os.replace(f'{staging}/{prefix}{ext}', f'{data_dir}/{prefix}{ext}')
+
+    def _encode_split(self, prefix, data_dir):
         builder = IndexedDatasetBuilder(f'{data_dir}/{prefix}')
         process_item = partial(self.process_item, binarization_args=self.binarization_args)
         lengths = []
         total_sec = 0
         meta_data = list(self.meta_data(prefix))
         args = [{'item': item} for item in meta_data]
-        if self.binarization_args['with_spk_embed']:
-            voice_encoder = VoiceEncoder().cuda()
         for item_id, item in multiprocess_run_tqdm(process_item, args, desc='Processing data'):
             if item is None:
                 raise BinarizationError(f'Failed to process item: {meta_data[item_id]["item_name"]}')
-            item['spk_embed'] = voice_encoder.embed_utterance(item['wav']) \
-                if self.binarization_args['with_spk_embed'] else None
+            item['spk_embed'], emotion = self.reference_encoder(item['wav_fn'], item['wav'])
             if self.binarization_args['with_emotion']:
-                processed_wav = preprocess_wav(item['wav_fn'])
-                item['emo_embed'] = Embed_utterance(processed_wav, using_partials=True)
+                item['emo_embed'] = emotion
             if not self.binarization_args['with_wav'] and 'wav' in item:
                 del item['wav']
             builder.add_item(item)
@@ -341,7 +341,6 @@ class SingingBinarizer(BaseBinarizer):
         item_name = item['item_name']
         wav_fn = item['wav_fn']
         wav, mel = cls.process_audio(wav_fn, item, binarization_args)
-        item['spk_embed'] = np.load(wav_fn.replace(".wav", "_spk.npy"))
         try:
             cls.process_pitch(item, 0, 0)
             cls.process_align(item["tg_fn"], item)
