@@ -9,6 +9,7 @@ import torch.utils.data
 from utils.indexed_datasets import IndexedDataset
 import torch.distributions
 import numpy as np
+from data_gen.score_validation import aligned_frame_count, validate_score
 from utils.commons.dataset_utils import BaseDataset, collate_1d_or_2d
 from utils.commons.indexed_datasets import IndexedDataset
     
@@ -102,9 +103,11 @@ class BaseSingerdataset(BaseSpeechDataset):
         item = self._get_item(index)
         hparams = self.hparams
         mel = sample['mel']
-        mel2ph_len = sum((item["mel2ph"] > 0).astype(np.int))
-        T = min(mel.shape[0], mel2ph_len, len(item["f0"]))
+        T = aligned_frame_count(item["mel2ph"], item["f0"], len(item["mel"]),
+                                len(item["ph_token"]), mel.shape[0], hparams["frames_multiple"],
+                                len(sample["txt_token"]))
         sample['mel'] = mel[:T]
+        sample['mel_nonpadding'] = sample['mel'].abs().sum(-1) > 0
         ph_token = sample['txt_token']
         sample['mel2ph'] = mel2ph = torch.LongTensor(item['mel2ph'])[:T]
         if hparams['use_pitch_embed']:
@@ -114,15 +117,12 @@ class BaseSingerdataset(BaseSpeechDataset):
             uv = torch.FloatTensor(uv)
             f0 = torch.FloatTensor(f0)
             if hparams['pitch_type'] == 'ph':
-                if "f0_ph" in item:
-                    f0 = torch.FloatTensor(item['f0_ph'])
-                else:
-                    f0 = denorm_f0(f0, None)
+                f0 = denorm_f0(f0, uv, hparams)
                 f0_phlevel_sum = torch.zeros_like(ph_token).float().scatter_add(0, mel2ph - 1, f0)
                 f0_phlevel_num = torch.zeros_like(ph_token).float().scatter_add(
                     0, mel2ph - 1, torch.ones_like(f0)).clamp_min(1)
                 f0_ph = f0_phlevel_sum / f0_phlevel_num
-                f0, uv = norm_interp_f0(f0_ph)
+                f0, uv = norm_interp_f0(f0_ph, hparams)
         else:
             f0, uv, pitch = None, None, None
         # sample["f0"], sample["uv"], sample["pitch"] = f0, uv, pitch
@@ -155,7 +155,7 @@ class StyleSinger_dataset(BaseSingerdataset):
         hparams=self.hparams
         sample = super(StyleSinger_dataset, self).__getitem__(index)
         item = self._get_item(index)
-        max_frames = sample['mel'].shape[0]
+        validate_score(item['ph_token'], item['ep_pitches'], item['ep_notedurs'], item['ep_types'])
         note = torch.LongTensor(item['ep_pitches'][:hparams['max_input_tokens']])
         note_dur = torch.FloatTensor(item['ep_notedurs'][:hparams['max_input_tokens']])
         note_type = torch.LongTensor(item['ep_types'][:hparams['max_input_tokens']])

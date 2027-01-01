@@ -266,11 +266,13 @@ class BaseTask(nn.Module):
         """
         all_losses_meter = {'total_loss': utils.AvgrageMeter()}
         for output in outputs:
-            if len(output) == 0 or output is None:
+            if output is None or len(output) == 0:
                 continue
             if isinstance(output, dict):
                 assert 'losses' in output, 'Key "losses" should exist in validation output.'
                 n = output.pop('nsamples', 1)
+                if n <= 0:
+                    continue
                 losses = utils.tensors_to_scalars(output['losses'])
                 total_loss = output.get('total_loss', sum(losses.values()))
             else:
@@ -280,11 +282,15 @@ class BaseTask(nn.Module):
                 losses = utils.tensors_to_scalars(losses)
             if isinstance(total_loss, torch.Tensor):
                 total_loss = total_loss.item()
+            if not np.isfinite(total_loss):
+                raise ValueError('Validation produced a nonfinite loss.')
             for k, v in losses.items():
                 if k not in all_losses_meter:
                     all_losses_meter[k] = utils.AvgrageMeter()
                 all_losses_meter[k].update(v, n)
             all_losses_meter['total_loss'].update(total_loss, n)
+        if all_losses_meter['total_loss'].cnt == 0:
+            raise ValueError('Validation produced no samples.')
         loss_output = {k: round(v.avg, 4) for k, v in all_losses_meter.items()}
         print(f"| Valid results: {loss_output}")
         return {

@@ -58,6 +58,8 @@ def load_ckpt(cur_model, ckpt_base_dir, model_name='model', force=True, strict=T
                         print("| Unmatched keys: ", key, new_param.shape, param.shape)
             for key in unmatched_keys:
                 del state_dict[key]
+            if not any(key in cur_model_state_dict for key in state_dict):
+                raise ValueError(f"No compatible parameters in {ckpt_path}")
         cur_model.load_state_dict(state_dict, strict=strict)
         print(f"| load '{model_name}' from '{ckpt_path}'.")
     else:
